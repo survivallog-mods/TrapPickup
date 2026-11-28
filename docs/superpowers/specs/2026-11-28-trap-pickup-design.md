@@ -1,6 +1,6 @@
 # SurvivalLog.TrapPickup — 陷阱一键拾取（设计文档）
 
-日期：2026-11-28 ｜ 状态：已实现并部署，待作者实机核对（`VERIFY.md`） ｜ 目标版本：首发版（版本号由作者定义，csproj 暂为 `0.1.0` 占位）
+日期：2026-11-28 ｜ 状态：已实现并部署，待作者实机核对（`VERIFY.md`） ｜ 目标版本：首发版 `1.0.0`
 
 依据：gamekb `2026-11-19_new`（dump.cs 行号、反汇编二进制）、`2026-11-12_26615062`（tables）、本机 `StreamingAssets\WebUI\UI\CoreUI1\CoreUI1.html`（2026-11-22 版）与 `webui-core.js`。
 
