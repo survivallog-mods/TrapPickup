@@ -11,6 +11,8 @@
 - v1.2：作者要求精简。删掉「主角不在家」的判定与提示、就近路线、提示条、C# → JS 的状态推送。
 - v1.3：作者要求再精简。删掉自动诱捕笼的补取（标记集合 + 挂在原版拾取流程上的补丁），删掉全部 try/catch 兜底和求值保护，删掉访问顺序排序。点击时把请求发出去就结束。
 - v1.4：桥不再挂 Harmony 补丁，改订阅 WebView 的 `MessageEmitted`（§4.4、§7、§12）。`WebUIVm.HandleCallback` 已被 PreDisasterSpeed 占用，叠加补丁会导致启动闪退。
+- v1.5：作者要求按距离远近派发（2026-12-05）。派发顺序改为「换层代价 → 层内最近邻」，与原版巡园 `PlantChoreBatchManager.OrderByRoute` 同算法（§3.6、§4.2、§5）。
+- v1.6：修正诱捕笼派发（2026-12-05，作者缺陷单）。诱捕笼（`Prey_Capacity > 0`）改发 `OnStartTakeStoredPrey(-1)`，单个请求一次取空，不派两个事件；§3.3 按 `2026-12-05_27111138` 重核，纠正旧描述。
 
 决策来源说明：带「作者定」的条目出自 2026-11-28 的对话（附录 A）。
 
@@ -28,14 +30,14 @@
 
 **目标**
 - 「家中陷阱」栏内出现与「巡园」喷水壶同款的图标按钮，悬停提示「一键拾取」；栏体与「家中植物」栏等宽。
-- 点击后角色自动依次前往每个有猎物的陷阱（HUD 上带金点的「待收取」「已停工」），各楼层都去。
+- 点击后角色自动依次前往每个有猎物的陷阱（HUD 上带金点的「待收取」「已停工」），各楼层都去；先近后远，同层收完再换层。
 
 **非目标**
 - 不做快捷键、不自动补饵、不拆除 / 搬运陷阱、不改陷阱的捕获逻辑。
 - 不做任何「主角在哪」的判断：陷阱栏在家以外不显示，按钮也就不存在（作者定）。
 - 不做提示条、不做进度显示。
 - 不做任何兜底、异常处理或状态记录：点击时把请求发出去就结束，途中被打断就被打断（作者定）。
-- 不为自动诱捕笼做额外处理：「已停工」的诱捕笼到访后恢复布防，猎物进笼子的储存格，照原版在陷阱面板取出。
+- 自动诱捕笼不做两步补取：靠单个「全部取出」请求一次取空（v1.6，§4.3）。
 - 背包放不下时不替玩家处理。
 
 **反目标（做成了也算失败）**
@@ -56,15 +58,17 @@
 - 楼层 = 地图 id：一楼 1、地下室 101、二楼 102，三者同属家的楼层组。全部 40 个陷阱槽都在这三层上。
 - **换层由原版负责**：`ActionManager.Update`（374833，反汇编）在每个动作出队前调 `TryRecalibrateCrossFloorOnDequeue`（374773，反汇编）。它按目标 id 依次查角色实体 → 掉落物 → 陷阱（`TrapManager.GetTrapById` → `ConfigManager.GetTrapSlotFloorByName`），目标层 ≠ 主角当前层时用 `FloorRouteHelper.GetRoute(当前层, 目标层)` 在队首插入换层动作（动作 54）。每个请求出队时都按主角**当时**所在的层规划路线，一批里混着多个楼层、顺序任意都走得通。
 
-### 3.3 原版收取链路
-- 手动：点 HUD 条目 → `TrapManager.OnNormalClickTrap`（445904）在有猎物时于陷阱处弹交互按钮 → 点它 → `TrapManager.OnStartPickupTrapPrey(trapId)`（445862）：校验手上有猎物，发通知 `CrossFloorPlanActionRequest`（13002，动作 1802「拾取猎物」，不耗精力）。
-- 面板「全部取出」→ `TrapManager.OnStartTakeStoredPrey(trapId, -1)`（445998）：把取货请求 -1 压进 `_pendingPreyTakeRequests[trapId]`，然后同样发 13002。
+### 3.3 原版收取链路（v1.6 按 gamekb `2026-12-05_27111138` 重核，RVA 为该快照；旧描述与二进制不符处已纠正）
+- 手动：点陷阱 → `TrapManager.OnNormalClickTrap`（0x29327D0）：无猎物时在陷阱处弹交互按钮；有猎物时直接开陷阱面板（通知 0xfa6）。
+- `TrapManager.OnStartPickupTrapPrey(trapId)`（0x2935900）：校验手上有猎物，发通知 `CrossFloorPlanActionRequest`（13002，动作 1802「拾取猎物」，不耗精力，`targetFloorId = 0`）。
+- `TrapManager.OnStartTakeStoredPrey(trapId, -1)`（0x2935AB0）：储存格有存货**或**手上有猎物才派发；把取货请求 -1 压进 `_pendingPreyTakeRequests[trapId]`，然后同样发 13002。
 - 两个都是私有实例方法，interop 下可直接调。
-- 到位后动作 1802 结算 → `TrapManager.OnPickupTrapPrey(trapId)`（445865，反汇编），三选一：
-  - 该陷阱有待处理的取货请求 → 出队一个，调 `TakeAllFromStore(trap)`，随即返回；
-  - 无请求、诱捕笼、手上有猎物 → 猎物放进储存格，陷阱恢复捕获；储存格已满则落入下一分支；
-  - 无请求、其余情况 → 猎物结算进背包；装不下则保留猎物并弹陷阱面板提示。
-- 结论：普通陷阱一次到访收干净；自动诱捕笼「已停工」时一次到访只把手上的猎物挪进储存格（原版行为，本 mod 不改）。
+- 到位后动作 1802 结算 → `TrapManager.OnPickupTrapPrey(trapId)`（0x2932B40）：
+  - 有待处理请求 → 出队一个：`-1` → `TakeAllFromStore(trap)`；`-2` → 诱捕笼先把手上猎物挪进储存格，再开储存面板。随即返回；
+  - 无请求且手上有猎物 → 猎物直接进背包（`ItemManager.TryAddItemToBag`），**不分陷阱类型**；装不下则保留猎物并提示；
+  - 其余 → 不做任何事。
+- `TakeAllFromStore(trap)`（0x293A7B0）：储存格全部搬进背包；**全部成功且陷阱手上仍有猎物 → `PickupCagePrey`（0x2938280）顺手把手上的也收进背包**，陷阱恢复捕获；有失败则弹「背包已满」提示（`Text_TrapManager_1`），手上猎物保留。
+- 结论：普通陷阱发 `OnStartPickupTrapPrey` 一次收干净；诱捕笼若也发 `OnStartPickupTrapPrey`，到位只收手上那只、储存格存货不动（v1.0.0 缺陷）；发 `OnStartTakeStoredPrey(-1)` 则一次到访取空。
 
 ### 3.4 动作队列
 - 主角的 `ActionCacheComponent` 是追加模式（`DoActionCache`，375359，反汇编）。巡园 `PlantChoreBatchManager.OnBatchRequest`（435270）就是循环连发 N 个请求，全部留在队列里依次执行。
@@ -78,6 +82,12 @@
 - 点击穿透：选择器含 `[data-interactive]`（`webui-core.js:126`），`MutationObserver` 防抖重报。
 - JS → C#：`window.parent.postMessage({type, data, sourcePageId:'CoreUI1'})` → `Root.html` 无条件中继为 `${typeId}\x1E${pageId}\x1E${type}\x1E${json}` 并调 `window.vuplex.postMessage`（`Root.html:264-266`、`:428-436`）→ 原生 `IWebView.MessageEmitted` → 游戏分发给 `WebUIVm.HandleCallback(string messageType, string jsonData)`（257460）。C# → JS：`ReduxUISystem.Instance.GetWebUILayer().canvasWebViewPrefab.WebView.ExecuteJavaScript` 进 `#CoreUI1` 的 `contentWindow`（`PreDisasterLoot/.../Injector.cs` 同款）。
 
+### 3.6 派发顺序（2026-12-05，gamekb `2026-12-05_27111138` 反汇编，RVA 均为该快照）
+- **请求即入队**：`OnStartPickupTrapPrey`（0x2935900）发 13002，参数 `targetFloorId = 0`、动作 1802、`targetPos = ConfigManager.GetBuildingPositionAndRotation(SlotNodeName).Item1`；`BattleLogicWorld.DispatchPlanAction`（0x31B47B0）同步 `DoActionCache` 追加一个动作列表。连发时队列顺序 = 发送顺序。
+- **换层在出队时补**：`ActionManager.TryRecalibrateCrossFloorOnDequeue`（0x30D2CE0）按主角当时的层调 `FloorRouteHelper.GetRoute`（0x274F410），把动作 54 插到队首。`GetRoute`：两端同组且都不是 hub → `[hub, dst]`，否则 `[dst]`；hub = 组内 `EntryNodeName` 为空的图（`GetFloorGroupHub` 0x300CAA0），家中即一楼。所以地下室 ↔ 二楼 2 步，其余跨层 1 步。
+- **原版先例**：巡园批次 `PlantChoreBatchManager.Scan`（0x283CBB0）末尾调 `OrderByRoute(heroFloor, heroPos, pending, output)`（0x283C590）——楼层按 `FloorCost(heroFloor, f)` 升序、平手按楼层 id；层内从 `heroPos` 起做 XZ 最近邻。`FloorCost`（0x283B9A0）：同层或任一非正 → 0；`GetRoute` 为空 → 99；否则步数。
+- **取数**：主角位置 `AgentTools.GetAgentComponent<TransformComponent>(主角).Position`（巡园同款）；主角层 `AgentManager.GetAgentFloor(heroId)`（0x3126740）；陷阱层 `ConfigManager.GetTrapSlotFloorByName`（0x30122D0，出队校正用的就是它）。均为 interop 公开成员（Mono.Cecil 核对）。
+
 ## 4. 方案取舍
 
 ### 4.1 走路方式
@@ -88,12 +98,14 @@
 | C. 自己往 `ActionManager` 塞动作列表 | 要自己算路线、拼参数，还绕开了 `TrapManager` 的登记 | 弃 |
 
 ### 4.2 跨楼层
-原版出队校正（§3.2）已经覆盖，本 mod 不加补丁、不做任何楼层可达性判断、不排访问顺序（按陷阱表的枚举顺序发）。
+原版出队校正（§3.2）已经覆盖，本 mod 不加补丁、不做任何楼层可达性判断。派发顺序按原版巡园同款规则排：换层代价 → 层内最近邻（§3.6、§5）；v1.5 之前是按陷阱表的枚举顺序发。
 
 审阅时否决的做法：给 `BattleLogicWorld.DispatchPlanAction` 挂 prefix 预先固化换层路线。出队校正会跳过已成形的换层动作，主角中途换了层之后固化的路线就是错的。
 
-### 4.3 自动诱捕笼的第二步（作者定：不做）
-要一次到访连存货一起收进背包，得给 `OnPickupTrapPrey` 挂 postfix 并记录「哪些陷阱是本 mod 发起的」。v1.2 做过，作者否决：这些状态会跨存档残留、会多出一套兜底分支，而解决不了什么问题。现在保持原版行为。
+### 4.3 自动诱捕笼一次取空（v1.6）
+不需要第二步，也不需要补丁：诱捕笼直接发原版「全部取出」`OnStartTakeStoredPrey(trapId, -1)`，到位后 `TakeAllFromStore` 自带「清空储存格 + 顺手收走手上猎物」（§3.3）。判定用 `Config_Trap.Prey_Capacity > 0`。普通陷阱仍发 `OnStartPickupTrapPrey`，不改用「全部取出」：`TakeAllFromStore` 开头对 `GetTrapStoreItems` 的结果判空即抛异常，不对无储存格的陷阱冒险。
+
+v1.2 的做法（给 `OnPickupTrapPrey` 挂 postfix 并记录「哪些陷阱是本 mod 发起的」）仍否决：这些状态会跨存档残留、会多出一套兜底分支。
 
 ### 4.4 JS → C# 的桥
 | 方案 | 取舍 | 结论 |
@@ -107,15 +119,25 @@
 ```
 点击（入队，下一帧在 MonoBehaviour.Update 里执行）
   world = BattleLogicWorld.Instance；tm = world._TrapManager；act = world._ActionManager
-  heroId = world._AgentManager.GetLeadingRole().InstanceId
-  todo = tm._placedTraps 里 HUD 状态 ∈ {1, 3} 且 !act.HasActionInQueue(heroId, 1802, t.InstanceId) 的陷阱
-  foreach t in todo：
-      t.HasPrey → tm.OnStartPickupTrapPrey(t.InstanceId)
-      否则      → tm.OnStartTakeStoredPrey(t.InstanceId, -1)
+  hero = world._AgentManager.GetLeadingRole()；heroId = hero.InstanceId；cfg = ConfigManager.Instance
+  todo = tm._placedTraps 里 HUD 状态 ∈ {1, 3} 且 !act.HasActionInQueue(heroId, 1802, t.InstanceId) 的陷阱，
+         每个带上 楼层 = cfg.GetTrapSlotFloorByName(t.SlotNodeName)
+                      位置 = cfg.GetBuildingPositionAndRotation(t.SlotNodeName).Item1
+  foreach t in OrderByRoute(AgentManager.GetAgentFloor(heroId), TransformComponent(hero).Position, todo)：
+      t.HasPrey 且 Prey_Capacity ≤ 0 → tm.OnStartPickupTrapPrey(t.InstanceId)
+      否则（含所有诱捕笼）        → tm.OnStartTakeStoredPrey(t.InstanceId, -1)
+
+OrderByRoute(heroFloor, heroPos, pending)        // 同原版 PlantChoreBatchManager.OrderByRoute
+  floors = pending 里出现过的楼层（去重），按 FloorCost(heroFloor, f) 升序、平手按楼层 id
+  cur = heroPos
+  foreach f in floors：
+      循环取 pending 里楼层 = f、离 cur 的 XZ 距离平方最小者 → 输出、移除、cur = 它的位置
+FloorCost(a, b)：a == b 或任一 ≤ 0 → 0；FloorRouteHelper.GetRoute(a, b) 为空 → 99；否则步数
 ```
 
 - 发完即结束，mod 不再参与。之后的走路、换层、结算、被打断，全是游戏自己的事。
-- `HasActionInQueue` 是原版自带的查询，巡园也用：收取途中再点，已经在队列里的陷阱不重复发。
+- `HasActionInQueue` 是原版自带的查询，巡园也用：收取途中再点，已经在队列里的陷阱不重复发；新陷阱按点击瞬间主角的位置排，追加到队尾。
+- 距离是直线距离，不是寻路距离；别的楼层第一个去哪只能估（与原版巡园一致，从主角当前坐标起算）。
 - 背包装不下：沿用原版，猎物留在陷阱，下次点击会再试。
 - 没有 try/catch、没有判空、没有状态记录（作者定）。`Debug.Verbose` 打开时每发一个请求打一行日志。
 
@@ -196,10 +218,12 @@ WebView：
 存在性核对：
 - `BattleLogicWorld`：`_TrapManager`、`_AgentManager`、`_ActionManager`
 - `TrapManager`：`_placedTraps`、`GetTrapHudStatus`、`OnStartPickupTrapPrey`、`OnStartTakeStoredPrey`
-- `PlacedTrap`：`InstanceId`、`SlotNodeName`、`HasPrey`
-- `AgentManager.GetLeadingRole`
+- `PlacedTrap`：`InstanceId`、`SlotNodeName`、`TrapConfigId`、`HasPrey`
+- `ConfigManager`：`GetTrapSlotFloorByName`、`GetBuildingPositionAndRotation`、`Get_Config_Trap`；`Config_Trap.Prey_Capacity`
+- `AgentManager.GetLeadingRole`、`GetAgentFloor(long)`
+- `AgentTools.GetAgentComponent<T>(BaseAgent)`（`<TransformComponent>`）、`TransformComponent.Position`
 - `ActionManager.HasActionInQueue(long, int, long)`
-- 换层依据（只读、不改）：`ActionManager.TryRecalibrateCrossFloorOnDequeue`、`FloorRouteHelper.GetRoute`
+- 换层：`FloorRouteHelper.GetRoute`（排序时算楼层代价，只读）；`ActionManager.TryRecalibrateCrossFloorOnDequeue`（原版出队校正，只读、不改）
 - WebUI：CoreUI1 页 `.trap-toggle-row`、`.trap-toggle-badge`、`.trap-toggle-chevron`、`.mature-toggle-row`、`.mature-patrol-btn`、`.entry-tip`
 
 ---
@@ -214,3 +238,5 @@ WebView：
 | 行为 | 点击后角色自动走到每个有猎物的陷阱处收取 |
 | 范围 | 不限楼层：一楼 / 地下室 / 二楼全部在一键拾取范围内（换层由原版出队校正完成，不加补丁） |
 | 精简 | 越简单越好：不做「主角在哪」的判断，不做提示条，不做补取，不做兜底和异常处理，不做状态记录；按钮只负责触发收取，发完就结束 |
+| 派发顺序（2026-12-05） | 按距离远近：换层代价 → 层内最近邻，原版巡园同算法（作者：「无风险就做」） |
+| 诱捕笼一次取空（2026-12-05） | 缺陷单：诱捕笼改发「全部取出」(-1)，单个请求一次取空；不派两个事件、不加补丁 |

@@ -6,11 +6,12 @@
 
 ## 1. 机制
 
-- **只编排官方流程**：对每个有猎物的陷阱调用原版的收取请求——手上有猎物的发 `TrapManager.OnStartPickupTrapPrey(trapId)`，只有储存格有存货的发 `TrapManager.OnStartTakeStoredPrey(trapId, -1)`。发完即结束，走路、换层、结算、被打断全是游戏动作队列的事。不写 `Data_Item` / 存档，删 dll 即还原。
-- **跨楼层不靠本 mod**：原版 `ActionManager` 在每个动作出队前会按陷阱所在层自动补换层动作（`TryRecalibrateCrossFloorOnDequeue`）。本 mod 不做楼层判断，也不排访问顺序。
+- **只编排官方流程**：对每个有猎物的陷阱调用原版的收取请求——普通陷阱（无储存格）且手上有猎物的发 `TrapManager.OnStartPickupTrapPrey(trapId)`；其余（含所有自动诱捕笼）发 `TrapManager.OnStartTakeStoredPrey(trapId, -1)`，到位后原版先清空储存格，全部成功时再顺手把手上的猎物收进背包，一次到访取空。发完即结束，走路、换层、结算、被打断全是游戏动作队列的事。不写 `Data_Item` / 存档，删 dll 即还原。
+- **跨楼层不靠本 mod**：原版 `ActionManager` 在每个动作出队前会按陷阱所在层自动补换层动作（`TryRecalibrateCrossFloorOnDequeue`）。本 mod 不做楼层可达性判断，只决定派发顺序。
+- **派发顺序：换层代价 → 层内最近邻**（原版巡园 `PlantChoreBatchManager.OrderByRoute` 同算法）。请求按发送顺序入队、依次执行，所以顺序只影响走路长短，任何顺序都走得通。楼层按 `FloorRouteHelper.GetRoute(主角当前层, 陷阱层)` 的步数升序（同层 0、直达 1、经一楼 2、无路 99，平手按楼层 id）；每层内从主角当前位置起做最近邻（XZ 直线距离平方），选中一个后以它为下一起点。
 - **「有猎物」= 陷阱栏上带金点的条目**（HUD 状态「待收取」「已停工」），与栏上红色角标同口径。
 - **不走 Harmony**：桥订阅 WebView 的 `MessageEmitted`。`WebUIVm.HandleCallback` 已被 PreDisasterSpeed 占用，在其上叠加第二层补丁，运行时会在首次加载 `WebUIVm` 派生类型时崩溃——谁先加载谁崩，与受害者 mod 无关（2026-11-28 实机 10 份转储实证）。
-- **不做**（作者定）：快捷键、自动补饵、提示条、「主角在哪」的判断、自动诱捕笼的补取、任何 try/catch 兜底、判空和状态记录。自动诱捕笼「已停工」时到访后恢复布防，猎物在笼子的储存格里，照原版在面板取出。
+- **不做**（作者定）：快捷键、自动补饵、提示条、「主角在哪」的判断、自动诱捕笼的两步补取（标记集合 + 补丁）、任何 try/catch 兜底、判空和状态记录。诱捕笼靠单个「全部取出」请求一次取空，不需要第二步。
 
 ## 2. 实现
 
@@ -18,14 +19,15 @@
 |---|---|---|
 | 入口 | `TrapPickupPlugin.cs` | cfg + `TpTicker`（每帧 `TrapPickupEngine.Pump`，每 2 秒 `Injector.Tick`）+ WelcomeTip |
 | 桥 | `TrapBridge.cs` | 订阅 WebView `MessageEmitted`，只认 `TP_PICKUP`，只置标志 |
-| 引擎 | `TrapPickupEngine.cs` | 筛选有猎物且不在队列里的陷阱，逐个发原版请求 |
+| 引擎 | `TrapPickupEngine.cs` | 筛选有猎物且不在队列里的陷阱，按「换层代价 → 层内最近邻」排序后逐个发原版请求 |
 | 注入 | `Injector.cs` | 取 WebView，挂桥，每 2 秒安装 `page.js` 进 `#CoreUI1` |
 | UI | `page.js`（EmbeddedResource） | 按钮 / 悬停提示 / 置灰 / 栏宽同步 / 页面重建后重挂 |
 
 ### 执行（`TrapPickupEngine.Run`）
 
-1. 取 `TrapManager._placedTraps` 里 HUD 状态为 1 或 3、且 `ActionManager.HasActionInQueue(主角, 1802, 陷阱 id)` 为假的陷阱。
-2. 逐个发请求：`HasPrey` → `OnStartPickupTrapPrey`；否则 → `OnStartTakeStoredPrey(-1)`。
+1. 取 `TrapManager._placedTraps` 里 HUD 状态为 1 或 3、且 `ActionManager.HasActionInQueue(主角, 1802, 陷阱 id)` 为假的陷阱，同时取每个陷阱的楼层（`ConfigManager.GetTrapSlotFloorByName(SlotNodeName)`）与位置（`ConfigManager.GetBuildingPositionAndRotation(SlotNodeName).Item1`，即原版 1802 的走路目标点）。
+2. 排序（`OrderByRoute`）：楼层按换层步数升序，基准是主角当前层（`AgentManager.GetAgentFloor`）；层内最近邻，起点是主角位置（`TransformComponent.Position`）。
+3. 逐个发请求：`HasPrey` 且 `Prey_Capacity <= 0`（普通陷阱）→ `OnStartPickupTrapPrey`；否则（含所有诱捕笼）→ `OnStartTakeStoredPrey(-1)`。
 
 ### cfg 配置表
 
@@ -58,10 +60,12 @@ WebView（零 Harmony）：
 存在性核对：
 - `BattleLogicWorld`：`_TrapManager`、`_AgentManager`、`_ActionManager`
 - `TrapManager`：`_placedTraps`、`GetTrapHudStatus`、`OnStartPickupTrapPrey`、`OnStartTakeStoredPrey`
-- `PlacedTrap`：`InstanceId`、`SlotNodeName`、`HasPrey`
-- `AgentManager.GetLeadingRole`
+- `PlacedTrap`：`InstanceId`、`SlotNodeName`、`TrapConfigId`、`HasPrey`
+- `ConfigManager`：`GetTrapSlotFloorByName`、`GetBuildingPositionAndRotation`、`Get_Config_Trap`；`Config_Trap.Prey_Capacity`
+- `AgentManager.GetLeadingRole`、`GetAgentFloor(long)`
+- `AgentTools.GetAgentComponent<T>(BaseAgent)`（`<TransformComponent>`）、`TransformComponent.Position`
 - `ActionManager.HasActionInQueue(long, int, long)`
-- 换层依据（只读、不改）：`ActionManager.TryRecalibrateCrossFloorOnDequeue`、`FloorRouteHelper.GetRoute`
+- 换层：`FloorRouteHelper.GetRoute`（排序时算楼层代价，只读）；`ActionManager.TryRecalibrateCrossFloorOnDequeue`（原版出队校正，只读、不改）
 - WebUI：CoreUI1 页 `.trap-toggle-row`、`.trap-toggle-badge`、`.trap-toggle-chevron`、`.mature-toggle-row`、`.mature-patrol-btn`、`.entry-tip`
 - `Root.html` 消息中继：`buildProtocol(3, sourceId, type, json)` → `window.vuplex.postMessage`
 
