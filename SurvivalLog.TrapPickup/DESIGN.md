@@ -9,7 +9,7 @@
 - **只编排官方流程**：对每个有猎物的陷阱调用原版的收取请求——普通陷阱（无储存格）且手上有猎物的发 `TrapManager.OnStartPickupTrapPrey(trapId)`；其余（含所有自动诱捕笼）发 `TrapManager.OnStartTakeStoredPrey(trapId, -1)`，到位后原版先清空储存格，全部成功时再顺手把手上的猎物收进背包，一次到访取空。发完即结束，走路、换层、结算、被打断全是游戏动作队列的事。不写 `Data_Item` / 存档，删 dll 即还原。
 - **跨楼层不靠本 mod**：原版 `ActionManager` 在每个动作出队前会按陷阱所在层自动补换层动作（`TryRecalibrateCrossFloorOnDequeue`）。本 mod 不做楼层可达性判断，只决定派发顺序。
 - **派发顺序：换层代价 → 层内最近邻**（原版巡园 `PlantChoreBatchManager.OrderByRoute` 同算法）。请求按发送顺序入队、依次执行，所以顺序只影响走路长短，任何顺序都走得通。楼层按 `FloorRouteHelper.GetRoute(主角当前层, 陷阱层)` 的步数升序（同层 0、直达 1、经一楼 2、无路 99，平手按楼层 id）；每层内从主角当前位置起做最近邻（XZ 直线距离平方），选中一个后以它为下一起点。
-- **「有猎物」= 陷阱栏上带金点的条目**（HUD 状态「待收取」「已停工」），与栏上红色角标同口径。
+- **「有猎物」= 陷阱栏上带金点的条目**（HUD 状态「待收取」「已停工」），与栏上红色角标同口径；不含状态 4「宠物收取中」（猎物被宠物认领，不挂金点）。
 - **不走 Harmony**：桥订阅 WebView 的 `MessageEmitted`。`WebUIVm.HandleCallback` 已被 PreDisasterSpeed 占用，在其上叠加第二层补丁，运行时会在首次加载 `WebUIVm` 派生类型时崩溃——谁先加载谁崩，与受害者 mod 无关（2026-11-28 实机 10 份转储实证）。
 - **不做**（作者定）：快捷键、自动补饵、提示条、「主角在哪」的判断、自动诱捕笼的两步补取（标记集合 + 补丁）、任何 try/catch 兜底、判空和状态记录。诱捕笼靠单个「全部取出」请求一次取空，不需要第二步。
 
@@ -59,7 +59,7 @@ WebView（零 Harmony）：
 
 存在性核对：
 - `BattleLogicWorld`：`_TrapManager`、`_AgentManager`、`_ActionManager`
-- `TrapManager`：`_placedTraps`、`GetTrapHudStatus`、`OnStartPickupTrapPrey`、`OnStartTakeStoredPrey`
+- `TrapManager`：`_placedTraps`、`GetTrapHudStatus`（实例方法，gamekb `2026-12-17_27442676` 起由 static 改为实例，按 `tm.` 调用）、`OnStartPickupTrapPrey`、`OnStartTakeStoredPrey`
 - `PlacedTrap`：`InstanceId`、`SlotNodeName`、`TrapConfigId`、`HasPrey`
 - `ConfigManager`：`GetTrapSlotFloorByName`、`GetBuildingPositionAndRotation`、`Get_Config_Trap`；`Config_Trap.Prey_Capacity`
 - `AgentManager.GetLeadingRole`、`GetAgentFloor(long)`

@@ -37,7 +37,7 @@ internal static class TrapPickupEngine
         foreach (var kv in tm._placedTraps)
         {
             var t = kv.Value;
-            var status = TrapManager.GetTrapHudStatus(t);
+            var status = tm.GetTrapHudStatus(t);
             if (status != 1 && status != 3) continue;
             if (act.HasActionInQueue(heroId, PickupActionId, t.InstanceId)) continue;
             todo.Add((t, cfg.GetTrapSlotFloorByName(t.SlotNodeName), cfg.GetBuildingPositionAndRotation(t.SlotNodeName).Item1));

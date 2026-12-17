@@ -13,6 +13,7 @@
 - v1.4：桥不再挂 Harmony 补丁，改订阅 WebView 的 `MessageEmitted`（§4.4、§7、§12）。`WebUIVm.HandleCallback` 已被 PreDisasterSpeed 占用，叠加补丁会导致启动闪退。
 - v1.5：作者要求按距离远近派发（2026-12-05）。派发顺序改为「换层代价 → 层内最近邻」，与原版巡园 `PlantChoreBatchManager.OrderByRoute` 同算法（§3.6、§4.2、§5）。
 - v1.6：修正诱捕笼派发（2026-12-05，作者缺陷单）。诱捕笼（`Prey_Capacity > 0`）改发 `OnStartTakeStoredPrey(-1)`，单个请求一次取空，不派两个事件；§3.3 按 `2026-12-05_27111138` 重核，纠正旧描述。
+- v1.7：适配游戏更新（2026-12-17，build 27468613）。`GetTrapHudStatus` 由 static 改为实例方法，按 `tm.GetTrapHudStatus(t)` 调用（旧写法运行时 `MissingMethodException`，点击无反应）；新增状态 4「宠物收取中」不在收取范围（§3.1）。
 
 决策来源说明：带「作者定」的条目出自 2026-11-28 的对话（附录 A）。
 
@@ -50,7 +51,7 @@
 ### 3.1 陷阱与 HUD
 - 陷阱表 `Config_Trap` 共 5 种（表数据 11-12）：简易捕鼠夹、活捉笼、简易捕鸟网、铁制捕兽夹的 `Prey_Capacity` 为 0（猎物拿在手上，收取即进背包）；自动诱捕笼（id 5）`Prey_Capacity = 8`，带储存格，手上的猎物收取后先进储存格。
 - 陷阱全量表 `TrapManager._placedTraps`（`Dictionary<long, PlacedTrap>`，dump.cs:445780）。`PlacedTrap`（445453）：`InstanceId`、`SlotNodeName`、`HasPrey`。
-- HUD 状态 `TrapManager.GetTrapHudStatus(trap)`（446070，反汇编）：`HasPrey` 时，自动诱捕笼 → 3「已停工」，其余 → 1「待收取」；无猎物时，诱捕笼储存格有存货 → 1，否则有饵 → 0「布防中」、无饵 → 2「未布饵」。
+- HUD 状态 `TrapManager.GetTrapHudStatus(trap)`（446070，反汇编）：`HasPrey` 时，自动诱捕笼 → 3「已停工」，其余 → 1「待收取」；无猎物时，诱捕笼储存格有存货 → 1，否则有饵 → 0「布防中」、无饵 → 2「未布饵」。v1.7 按 `2026-12-17_27442676` 重核（0x3618480）：改为实例方法，0–3 判定不变，仅新增 `HasPrey` 且陷阱 id 在 `_petPreyClaims` 中 → 4「宠物收取中」；官方前端 `isTrapUrgent = status === 1 || status === 3`，金点与红色角标都不含 4，筛选条件不变。
 - 「有猎物」在本 mod 里 ≡ HUD 状态 1 或 3，即前端标金点的条目（`CoreUI1.html:10071`），也就是栏上红色角标 `.trap-toggle-badge`（`:8933`）出现的原因。
 - 栏的模板 `CoreUI1.html:8924-8954`：`.trap-panel`（`v-if`）> `.trap-toggle-row` > 图标 / 标题 / 角标（`v-if`）/ 箭头 `.trap-toggle-chevron`。
 
@@ -217,7 +218,7 @@ WebView：
 
 存在性核对：
 - `BattleLogicWorld`：`_TrapManager`、`_AgentManager`、`_ActionManager`
-- `TrapManager`：`_placedTraps`、`GetTrapHudStatus`、`OnStartPickupTrapPrey`、`OnStartTakeStoredPrey`
+- `TrapManager`：`_placedTraps`、`GetTrapHudStatus`（实例方法，v1.7）、`OnStartPickupTrapPrey`、`OnStartTakeStoredPrey`
 - `PlacedTrap`：`InstanceId`、`SlotNodeName`、`TrapConfigId`、`HasPrey`
 - `ConfigManager`：`GetTrapSlotFloorByName`、`GetBuildingPositionAndRotation`、`Get_Config_Trap`；`Config_Trap.Prey_Capacity`
 - `AgentManager.GetLeadingRole`、`GetAgentFloor(long)`
