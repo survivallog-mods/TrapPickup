@@ -1,0 +1,32 @@
+{
+  "contractSpec": 1,
+  "verifiedGamekb": "",
+  "events": [
+    { "kind": "postMessage", "name": "TP_PICKUP", "pageId": "CoreUI1", "why": "按钮触发一键拾取" }
+  ],
+  "tables": [
+    { "table": "Config_Trap", "accessor": "Get_Config_Trap", "cols": ["Prey_Capacity"] }
+  ],
+  "enums": [
+    { "type": "TrapManager.TrapHudStatus", "used": [1, 3], "watchNew": true, "why": "嵌套常量类：仅拾取 1/3，状态 4 留给宠物" }
+  ],
+  "webui": {
+    "pages": [
+      {
+        "dir": "CoreUI1",
+        "mode": "inject",
+        "anchors": [".trap-toggle-row", ".trap-toggle-chevron", ".trap-toggle-badge", ".mature-toggle-row"],
+        "risk": "按钮挂载于陷阱行并按植物行对齐宽度"
+      },
+      {
+        "dir": "Root",
+        "mode": "inject",
+        "anchors": ["syncNowAfterReflow"],
+        "risk": "按钮增删后通知 webui-core.js 刷新点击穿透区"
+      }
+    ]
+  },
+  "chains": [
+    "IWebView.MessageEmitted -> TrapBridge.OnMessage -> TrapPickupEngine.Run -> TrapManager.GetTrapHudStatus(t) / OnStartPickupTrapPrey / OnStartTakeStoredPrey"
+  ]
+}
